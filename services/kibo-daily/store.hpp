@@ -319,7 +319,8 @@ inline void DecodeField(FieldStats& stats, const std::string& day, const char* d
         return;
     }
     const FieldCounts cell{true, m.at(0), m.at(1), m.at(2), m.at(3), m.at(4),
-                          m.at(5), m.at(6), m.at(7), m.at(8), m.at(9)};
+                          m.at(5), m.at(6), m.at(7), m.at(8), m.at(9),
+                          tuple.size()>3 ? tuple.at(3).get<std::int64_t>() : 0};
     if (!day.empty()) stats.days.push_back({day, cell});
     else if (duration < 0 && band < 0) stats.total = cell;
     else if (duration < 0) stats.deaths.at(band) = cell;

@@ -170,7 +170,8 @@ inline Json ParseFocus(const Json& values, const Json& rows, const Json& pairs) 
 // paired windows describe one report, never separate player identities.
 inline Json AttachField(const Json& root, Json rows, const std::array<int, 10>& totals) {
     const auto& field = root["field"];
-    if (!field.is_array() || field.size() != 4) throw InvalidRequest{};
+    if (!field.is_array() || (field.size() != 4 && field.size() != 5)) throw InvalidRequest{};
+    if (field.size() == 5) Integer(field[4], 2, 2);
     const int minutes = Integer(field[0], 0, 1440);
     const int deaths = Integer(field[1], 0, totals[7]);
     const int renewed = totals[9];
@@ -207,6 +208,7 @@ inline Json AttachField(const Json& root, Json rows, const std::array<int, 10>& 
         if (!focus.empty()) result["focus"] = std::move(focus);
     }
     result["field"] = {minutes, deaths, before, after, totals[8], totals[3], renewed};
+    if (field.size() == 5) result["field"].push_back(2);
     result["rows"] = std::move(rows);
     result["pairs"] = std::move(pairs);
     return result;
@@ -684,7 +686,7 @@ inline Json Describe(const Counts& c, int source, bool compact = false) {
 inline void to_json(Json& j, const FieldCounts& c) {
     j = {{"published", c.published}};
     if (c.published) j.update({{"reports", c.reports}, {"minutes", c.minutes}, {"deaths", c.deaths},
-        {"initial", c.initial}, {"later", c.later}, {"renewed", c.renewed},
+        {"twoPassReports", c.twoPassReports}, {"initial", c.initial}, {"later", c.later}, {"renewed", c.renewed},
         {"reportsWithRenewed", c.reportsWithRenewed},
         {"reportsWithRenewedAfterDeath", c.reportsWithRenewedAfterDeath},
         {"renewedAfterDeath", c.renewedAfterDeath}, {"deathsBeforeRenewed", c.deathsBeforeRenewed}});

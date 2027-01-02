@@ -182,6 +182,8 @@ CREATE TABLE IF NOT EXISTS kibo_special.field_daily (
     metrics bigint[] NOT NULL CHECK (cardinality(metrics)=CASE WHEN duration=-2 THEN 4 ELSE 10 END),
     PRIMARY KEY (region, game_day, duration, deaths)
 );
+-- Old rows retain their original counts. Zero means no explicit two-pass receipts.
+ALTER TABLE kibo_special.field_daily ADD COLUMN IF NOT EXISTS two_pass bigint NOT NULL DEFAULT 0;
 -- One sparse block per day and query slice. Empty hours and missing species
 -- cost no rows. No timestamps or report tokens are retained in this table.
 CREATE TABLE IF NOT EXISTS kibo_special.hourly (
@@ -684,7 +686,7 @@ WITH locked AS MATERIALIZED (
         renewed=t.renewed+EXCLUDED.renewed, star_renewed=t.star_renewed+EXCLUDED.star_renewed,
         with_renewal=t.with_renewal+EXCLUDED.with_renewal, before_first=t.before_first+EXCLUDED.before_first
 ), field_samples AS (
-    SELECT sign, (field->>0)::int AS minutes, (field->>1)::int AS deaths,
+    SELECT sign, CASE WHEN field->>7='2' THEN sign ELSE 0 END AS two_pass, (field->>0)::int AS minutes, (field->>1)::int AS deaths,
            (field->>2)::int AS before_first, (field->>3)::int AS after_death,
            (field->>4)::int AS initial, (field->>5)::int AS later, (field->>6)::int AS renewed,
            width_bucket((field->>0)::int, ARRAY[0,15,60,180])-1 AS duration,
@@ -697,19 +699,20 @@ WITH locked AS MATERIALIZED (
            ARRAY[sum(sign), sum(sign*minutes), sum(sign*deaths), sum(sign*initial),
                  sum(sign*later), sum(sign*renewed), sum(sign*(renewed>0)::int),
                  sum(sign*(after_death>0)::int), sum(sign*after_death),
-                 sum(sign*greatest(0,before_first))] AS metrics
+                 sum(sign*greatest(0,before_first))] AS metrics, sum(two_pass) AS two_pass
     FROM field_samples GROUP BY CUBE(duration,band) HAVING count(*)>0
     UNION ALL
     -- A paired-window row is unique per report and band. Several windows
     -- from the same report still contribute only one unit of support.
     SELECT -2, (item->>0)::int,
-           ARRAY[sum(sign),sum(sign*(item->>1)::int),sum(sign*(item->>2)::int),sum(sign*(item->>3)::int)]
+           ARRAY[sum(sign),sum(sign*(item->>1)::int),sum(sign*(item->>2)::int),sum(sign*(item->>3)::int)], 0
     FROM inputs CROSS JOIN LATERAL jsonb_array_elements(pairs) AS item
     GROUP BY (item->>0)::int
 ), field_written AS (
-    INSERT INTO kibo_special.field_daily AS f (game_day,region,duration,deaths,metrics)
-    SELECT $1::date, $2, duration, band, metrics FROM field_delta ORDER BY duration,band
+    INSERT INTO kibo_special.field_daily AS f (game_day,region,duration,deaths,metrics,two_pass)
+    SELECT $1::date, $2, duration, band, metrics, two_pass FROM field_delta ORDER BY duration,band
     ON CONFLICT (region,game_day,duration,deaths) DO UPDATE SET
+        two_pass=f.two_pass+EXCLUDED.two_pass,
         metrics=ARRAY(SELECT f.metrics[i]+EXCLUDED.metrics[i] FROM generate_subscripts(f.metrics,1) AS i)
 ), focus_delta AS (
     SELECT (item->>0)::int AS species, (item->>1)::int AS band,
@@ -939,7 +942,7 @@ clock AS (
       AND p.metrics[2]>=$6::int AND p.metrics[k+4]>0
     GROUP BY p.species,k
 ), field_visible AS (
-    SELECT game_day, duration, deaths, metrics AS m, until, closed
+    SELECT game_day, duration, deaths, metrics AS m, two_pass, until, closed
     FROM kibo_special.field_daily CROSS JOIN boundary
     WHERE region=$1 AND $2::smallint<>-4 AND metrics[1]>=$6::int
       AND game_day<=until AND ($5::int=0 OR game_day>until-30)
@@ -967,11 +970,11 @@ FROM boundary LEFT JOIN results ON true
 UNION ALL
 SELECT until::text, '', NULL, NULL, json_build_array(duration, deaths,
        ARRAY[sum(m[1]),sum(m[2]),sum(m[3]),sum(m[4]),sum(m[5]),sum(m[6]),
-             sum(m[7]),sum(m[8]),sum(m[9]),sum(m[10])]), NULL, closed::text
+             sum(m[7]),sum(m[8]),sum(m[9]),sum(m[10])],sum(two_pass)), NULL, closed::text
 FROM field_visible WHERE $5::int=0 OR game_day>until-$5::int
 GROUP BY until,closed,duration,deaths
 UNION ALL
-SELECT until::text, game_day::text, NULL, NULL, json_build_array(duration,deaths,m), NULL, closed::text
+SELECT until::text, game_day::text, NULL, NULL, json_build_array(duration,deaths,m,two_pass), NULL, closed::text
 FROM field_visible WHERE duration=-1 AND deaths=-1 AND game_day>until-30
 UNION ALL
 SELECT until::text, '', NULL, NULL, json_build_array(-3,band,metrics,species), NULL, closed::text

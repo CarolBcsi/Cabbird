@@ -181,7 +181,7 @@ struct Words {
             case 3: return (*this)("全部遇见","全部遇見","全遭遇");
             case 8: return (*this)("首轮发现","首批遇見","初回発見");
             case 11: return (*this)("批次不明","批次不明","出現回不明");
-            case 9: return (*this)("再刷","確認再刷","再出現");
+            case 9: return (*this)("新增","新增","新発見");
             case 5: case -2: return (*this)("抓到 · 游戏已确认","確認捕捉","捕獲確定");
             default: return (*this)("确认孵化","確認孵化","孵化確定");
         }
@@ -423,8 +423,8 @@ string TopicCaption(const Words& say, int source) {
         "比較卡池、SSR 間隔和抽卡時段","ガチャ別の排出結果・SSR の間隔・時間帯");
     if (source == 13) return say("查看不同记忆开出的灵子和星级",
         "查看不同記憶開出的靈子和星級","記憶ごとのアニマとレア度の内訳");
-    return say("查看特殊奇波的遇见、捕捉和再刷记录",
-        "查看特殊奇波的遇見、捕捉和再刷紀錄","特殊キボの遭遇・捕獲・再出現を確認");
+    return say("查看特殊奇波的遇见、捕捉和新增记录",
+        "查看特殊奇波的遇見、捕捉和新增紀錄","特殊キボの遭遇・捕獲・新発見を確認");
 }
 
 string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool keep = false) {
@@ -1052,7 +1052,7 @@ string Palette(int source) {
 string Headline(const Words& say, int source) {
     if (source==14) return NoticeTitle(say);
     if (source==0) return BulletinTitle(say);
-    if (source==9) return say("特殊奇波的首批与再刷对照","特殊奇波的首批與再刷對照","特殊キボの初回発見と再出現");
+    if (source==9) return say("特殊奇波的首批与新增对照","特殊奇波的首批與新增對照","特殊キボの初回発見と新発見");
     if (IsHatchSource(source)) return say("每一种蛋都孵出了什么？","每一種蛋都孵出了什麼？","どの卵から何が生まれた？");
     if (source==12) return say("各卡池的五星角色与出货间隔","各卡池的五星角色與出貨間隔","ガチャ別の★5キャラと獲得間隔");
     if (source==13) return say("不同记忆里的灵子与星级","不同記憶裡的靈子與星級","記憶ごとのアニマとレア度");
@@ -1396,7 +1396,7 @@ string Contents(const Filter& f, bool news, bool hasResults) {
         const bool hatch=IsHatchSource(f.source);
         out += "<a href=#types>"+(hatch ? say("孵化分布","孵化分佈","孵化の内訳") :
             say("特殊分布","特殊分佈","特殊の内訳"))+"</a>";
-        if (f.source==9) out+="<a href=#field>"+say("击败与再刷","擊敗與再刷新","討伐と再出現")+"</a>";
+        if (f.source==9) out+="<a href=#field>"+say("击败与新增","擊敗與新增","討伐と新発見")+"</a>";
         out+="<a href=#grades>"+say("资质","資質","資質")+"</a><a href=#rainbow>"+
             say("彩色词条","彩色詞條","虹色因子")+"</a>";
         if (f.source==-5) out+="<a href=#eggs>"+say("查蛋","查蛋","卵の検索")+"</a>";
@@ -1510,7 +1510,7 @@ string Opening(const Stats& stats) {
     } else {
         for (int source : {3, -2, 10})
             out += Choice(target(source), SourceName(target(source)), f.source == source);
-        out += Choice(target(9), say("击败与再刷","擊敗與再刷新","討伐と再出現"), f.source == 9, "field");
+        out += Choice(target(9), say("击败与新增","擊敗與新增","討伐と新発見"), f.source == 9, "field");
         out += Choice(target(-4), SourceName(target(-4)), f.source == -4);
         out += "<details class=precise";
         if (f.source != 3 && f.source != 10 && f.source != 9 && f.source != -2 && f.source != -4) out += " open";
@@ -1707,7 +1707,7 @@ string Overview(const Stats& s) {
     out += card(say("发现特殊奇波","發現特殊奇波","特殊キボの発見"), s.observed, 3, 500020, "blue");
     out += card(say("抓到特殊奇波","抓到特殊奇波","特殊キボの捕獲"), s.caught, -2, 500002, "aqua");
     out += card(say("击败总数","擊敗總數","討伐合計"), s.allDefeats, 10, 500185, "lilac");
-    out += card(say("再刷特殊奇波","再刷新特殊奇波","特殊キボの再出現"), s.respawns, 9, 500005, "amber");
+    out += card(say("新增特殊奇波","新增特殊奇波","特殊キボの新発見"), s.respawns, 9, 500005, "amber");
     out += "</section>";
     const auto caught=Specials(s.caught), scanned=Specials(s.observed);
     if (s.field.recovered>0 && scanned>=s.field.recovered) {
@@ -1715,9 +1715,9 @@ string Overview(const Stats& s) {
             say("地图与现场","地圖與現場","マップ・現地")+" <b>"+Format(scanned-s.field.recovered)+"</b> ＋ "+
             say("确认捕捉补记","確認捕捉補記","捕獲確認で補完")+" <b>"+Format(s.field.recovered)+"</b> ＝ "+
             say("发现","發現","発見")+" <b>"+Format(scanned)+"</b></p><small>"+
-            say("同份日报中，同种同类型只补差额。补记不算再刷，也不重复计入抓到的数量。",
-                "同份日報中同種同類型只補差額。補記不算再刷新，也不重複計入捕捉。",
-                "同じ日報・種類・タイプの不足分のみ補完。再出現には含めず、捕獲数も増えません。")+"</small></section>";
+            say("同份日报中，同种同类型只补差额。补记不算新增，也不重复计入抓到的数量。",
+                "同份日報中同種同類型只補差額。補記不算新增，也不重複計入捕捉。",
+                "同じ日報・種類・タイプの不足分のみ補完。新発見には含めず、捕獲数も増えません。")+"</small></section>";
     }
     if (caught>scanned && s.observed.reports && s.caught.reports) {
         out+="<section class=catch-gap><h3>"+say("为什么抓到的比扫到的多？","為什麼抓到的比掃到的多？","捕獲数が検出数より多い理由")+"</h3><p>"+
@@ -1748,7 +1748,7 @@ string Overview(const Stats& s) {
         }
         out+="</section>";
     }
-    out+="<p class=note>"+say("再刷已计入发现。击败包括普通奇波，也可能是附近玩家打的。各项分别统计，不能相加。","再刷新已計入發現。擊敗包含普通奇波和附近玩家的擊敗。各項不能相加。","再出現は発見の内数です。討伐には通常キボや周囲のプレイヤーの討伐も含みます。各項目は合算できません。")+"</p>";
+    out+="<p class=note>"+say("新增已计入发现。击败包括普通奇波，也可能是附近玩家打的。各项分别统计，不能相加。","新增已計入發現。擊敗包含普通奇波和附近玩家的擊敗。各項不能相加。","新発見は発見の内数です。討伐には通常キボや周囲のプレイヤーの討伐も含みます。各項目は合算できません。")+"</p>";
     if (c.reports) {
         const auto volume = f.source == 10 ? Hatched(c) : Specials(c);
         out += "<div class=context><strong>" + Scope(f) + "</strong>";
@@ -1760,9 +1760,9 @@ string Overview(const Stats& s) {
     out += "<p class=note>";
     if (f.source == 3) out += say("地图和现场看见同一只，只记一次。没抓也算，能确认的新一轮刷新另计","地圖和現場看見同一只，只記一次。沒抓也算，能確認的新一輪刷新另計","マップと現地で同じ個体を見ても 1 匹です。未捕獲も対象にし、新しい出現を確認できた場合は別に数えます");
     else if (f.source == 7 || f.source == 10) out += say("只计大地图上确实死亡的奇波，不限击败者。副本、标记消失、放生和单纯造成伤害都不计入","只計大地圖上確實死亡的奇波，不限擊敗者。副本、標記消失、放生和單純造成傷害都不計入","フィールドで死亡を確認できたキボを、倒した人に関係なく集計します。ダンジョン、マーカーの消失、放逐、ダメージだけの記録は除きます");
-    else if (f.source == 8) out += say("首轮完整扫描中已经出现的特殊奇波。上线的时间不同，看到的首批也可能不同","首輪完整掃描中已經出現的特殊奇波。上線的時間不同，看到的首批也可能不同","初回の全体スキャンで見つかった特殊キボです。ログインの時刻によって最初に見える個体は異なります");
-    else if (f.source == 9) out += say("每张地图分别首扫。新版进图约 5 分钟并完成扫描后，新发现的特殊奇波算再刷。同一点有换轮证据时可提前计入。切图、重登不重复算同一只","每張地圖分別首掃，新版進圖約 5 分鐘且完成掃描後，新發現的特殊奇波算再刷新。重登、切圖、標記暫時消失都不算再刷","初回スキャン後に同じ場所で新たな出現を確認した特殊キボです。再ログインやマップ移動、一時的なマーカーの消失は含めません");
-    else if (f.source == 11) out += say("包括旧版未分批记录和捕捉补记。已计入发现，无法确定属于首轮还是再刷","包含舊版紀錄及捕捉補記，已計入發現，不判定刷新批次","旧版の記録と捕獲による補完分を含みます。発見に含め、出現回は特定しません");
+    else if (f.source == 8) out += say("初次调查期间发现的特殊奇波，新版按每张地图前两轮合计。上线的时间不同，看到的首批也可能不同","首輪完整掃描中已經出現的特殊奇波。上線的時間不同，看到的首批也可能不同","初回の全体スキャンで見つかった特殊キボです。ログインの時刻によって最初に見える個体は異なります");
+    else if (f.source == 9) out += say("每张地图完成两轮首扫后，首次发现的特殊奇波计为新增，挂机也算。发现时刻不等于生成时刻，旧版保留原判定。","每張地圖完成兩輪首掃後，首次發現的特殊奇波計為新增，掛機也算。發現時間不等於生成時間，舊版保留原判定。","各マップを2周した後の新発見を集計します。放置中も含み、発見時刻は出現時刻とは限りません。旧版は当時の判定です。");
+    else if (f.source == 11) out += say("包括未分批记录和捕捉补记。已计入发现，无法确定属于首轮还是新增","包含舊版紀錄及捕捉補記，已計入發現，不判定刷新批次","旧版の記録と捕獲による補完分を含みます。発見に含め、出現回は特定しません");
     else if (f.source == -1) out += say("统计所有新增入仓的特殊奇波，之后放生仍计入","統計所有新增入倉的特殊奇波，之後放生仍計入","新たに倉庫に入った特殊キボを集計します。後で逃がした個体も含みます");
     else if (f.source == 0) out += say("已确认入仓，现有信息还不能确定如何获得","已確認入倉，現有資訊還不能確定如何獲得","倉庫に追加されましたが、入手経路はまだ特定できません");
     else if (f.source < -1) out += say("捕捉总数包含游戏回执和按入仓信息判断的捕捉。同一只只算一次，孵化另算","合計包含確認和推定，打開細分來源可分別查看","確定分と推定分の合計です。入手経路の内訳で個別に確認できます");
@@ -1794,7 +1794,7 @@ string RenewalCohorts(const Words& say, const FieldStats& field) {
     const std::array timeBands{say("不足 15 分","不足 15 分","15 分未満"), say("15–59 分","15–59 分","15～59 分"), say("1–3 小时内","1–3 小時內","1 時間以上 3 時間未満"), say("3 小时及以上","3 小時及以上","3 時間以上")};
     string out = ("<details class=study-more><summary>" + say("按观察时长和死亡数量比较","按觀察時長和死亡數量比較","観測時間と死亡数で比較") +
             "</summary>\n<p class=note>" +
-            say("每格显示有再刷的日报比例、符合条件的份数和可比较的总份数。横向表示观察到的击败数，纵向表示首扫后的观察时间。","每格顯示有確認再刷的日報比例、符合條件的份數和可比較的總份數。橫向表示目擊死亡隻數，縱向表示首掃後的觀察時間。","各欄は再出現を確認した日報の割合、該当件数、比較対象の総数です。横軸は死亡確認数、縦軸は初回スキャン後の観測時間です。") +
+            say("每格显示有新增的日报比例、符合条件的份数和可比较的总份数。横向表示观察到的击败数，纵向表示首扫后的观察时间。","每格顯示有新增的日報比例、符合條件的份數和可比較的總份數。橫向表示目擊死亡隻數，縱向表示首掃後的觀察時間。","各欄は新発見を確認した日報の割合、該当件数、比較対象の総数です。横軸は死亡確認数、縦軸は初回スキャン後の観測時間です。") +
             "</p>\n<table class=cohorts><thead><tr><th>" + say("观察时长","觀察時長","観測時間") + "</th>");
     for (auto label : deathBands) out += "<th>"s + label + (" " + say("只","隻","匹") + "</th>");
     out += ("<th>" + say("该时长合计","該時長合計","時間帯合計") + "</th></tr></thead><tbody>");
@@ -1821,10 +1821,10 @@ string OrderedWindows(const Words& say, const FieldStats& field) {
     string out = ("<section class=\"panel study\" id=windows><div class=study-heading>\n<div><h2>" +
             say("前 15 分钟清理后，接下来 15 分钟呢？","前 15 分鐘清理後，接下來 15 分鐘呢？","最初の 15 分で倒した後、次の 15 分は？") +
             "</h2>\n<p class=note>" +
-            say("先按观察到的击败数分组，再看下一段时间里出现再刷的比例。每个连续 30 分钟的样本只用一次。","先按目擊死亡隻數分組，再看下一段時間裏出現確認再刷的比例。每個連續 30 分鐘的樣本只用一次。","死亡確認数別に、次の時間帯で再出現を確認した割合を比べます。連続した 30 分の記録は重複して使用しません。") +
+            say("先按观察到的击败数分组，再看下一段时间里出现新增的比例。每个连续 30 分钟的样本只用一次。","先按目擊死亡隻數分組，再看下一段時間裏出現新增的比例。每個連續 30 分鐘的樣本只用一次。","死亡確認数別に、次の時間帯で新発見を確認した割合を比べます。連続した 30 分の記録は重複して使用しません。") +
             "</p></div>\n<div class=study-clock aria-hidden=true><span>" + say("15 分钟","15 分鐘","15 分") +
             "<br><b>" + say("数死亡","數死亡","死亡数を記録") + "</b></span><i>→</i><span>" + say("15 分钟","15 分鐘","15 分") +
-            "<br><b>" + say("看再刷","看再刷","再出現を確認") + "</b></span></div></div>");
+            "<br><b>" + say("看新增","看新增","新発見を確認") + "</b></span></div></div>");
     bool any = false;
     for (std::size_t i = 0; i < field.pairs.size(); ++i) {
         const auto& group = field.pairs[i];
@@ -1834,8 +1834,8 @@ string OrderedWindows(const Words& say, const FieldStats& field) {
         out += "<div class=pair-entry><div><b>"s + deathBands[i] +
             (" " + say("只","隻","匹") + "</b><small>" + say("来自","來自","日報") + " ") + Format(group.reports) + (" " + say("份日报","份日報","件の集計") + "</small></div><div><div class=locator><div style=\"--share:") +
             Width(group.withRenewed, group.pairs) + "\"></div></div><small>" + Format(group.withRenewed) + " / " +
-            Format(group.pairs) + (" " + say("段有再刷","段有再刷","区間で再出現") + "</small></div><div><strong>") + share +
-            ("</strong><small>" + say("共再刷","共再刷","再出現の合計") + " ") + Format(group.renewed) + (" " + say("只","隻","匹") + "</small></div></div>");
+            Format(group.pairs) + (" " + say("段有新增","段有新增","区間で新発見") + "</small></div><div><strong>") + share +
+            ("</strong><small>" + say("共新增","共新增","新発見の合計") + " ") + Format(group.renewed) + (" " + say("只","隻","匹") + "</small></div></div>");
     }
     if (!any) out += Empty(say("还没有足够的完整观察段","還沒有足夠的完整觀察段","観測を完了した区間が不足しています"), say("可试试最近 7 天或 30 天","可試試最近 7 天或 30 天","直近 7 日間または 30 日間でお試しください"));
     return out + ("<p class=note>" +
@@ -1850,7 +1850,7 @@ string TargetComparison(const Stats& s) {
     const auto& f = s.filter;
     const auto& list = s.field.focus;
     string out = ("<section class=\"panel study\" id=focus>\n<h2>" +
-            say("集中清理一种，会更常刷出同一种吗？","集中清理一種，會更常刷出同一種嗎？","同じ種を集中して倒すと、その種が多く再出現する？") + "</h2>\n<p class=note>" +
+            say("集中清理一种，会更常刷出同一种吗？","集中清理一種，會更常刷出同一種嗎？","同じ種を集中して倒すと、その種が多く新発見する？") + "</h2>\n<p class=note>" +
             say("前 15 分钟至少目击 10 只死亡，且一种奇波占一半以上，才记为集中清理。对照组选同一天、同一死亡数量档里集中清理其他物种的观察段。","前 15 分鐘至少目擊 10 隻死亡，且一種奇波佔一半以上，才記爲集中清理。對照組選同一天、同一死亡數量檔裏集中清理其他物種的觀察段。","最初の 15 分で 10 匹以上の死亡を確認し、その半数以上が同じ種の区間を対象にします。同じ日、同じ死亡数帯で別の種に集中した区間と比較します。") +
             "</p>");
     if (list.empty())
@@ -1876,7 +1876,7 @@ string TargetComparison(const Stats& s) {
     }
     out += "</form><div class=focus-title>" + Portrait(f, selected, 58, true) +
         "<div><h3>" + Name(f, selected) + " " + AtlasAction(f,"kibo",selected) + ("</h3><p class=note>" +
-            say("下半段再刷中，这一物种占已认出物种的只数比例","下半段再刷中，這一物種占已認出物種的隻數比例","後半の再出現で種を確認できた個体のうち、この種が占める割合") +
+            say("下半段新增中，这一物种占已认出物种的只数比例","下半段新增中，這一物種占已認出物種的隻數比例","後半の新発見で種を確認できた個体のうち、この種が占める割合") +
             "</p></div></div>");
     if (!contributions.contains(selected))
         return out + Empty(say("该物种暂无两组可比数据","該物種暫無兩組可比資料","この種には比較可能な 2 グループがありません"), say("请选择列表中有完整观察段的物种","請選擇清單中有完整觀察段的物種","全区間を観測できた種を一覧から選んでください")) + "</section>";
@@ -1894,7 +1894,7 @@ string TargetComparison(const Stats& s) {
         if (group.following && group.otherFollowing) {
             const double delta = Percent(group.same, group.following) - Percent(group.otherSame, group.otherFollowing);
             out += ("<p>" + say("相差","相差","差") + " <b>") + (delta > 0.005 ? "+" : "") + Decimal(delta, 2) + ("</b> " + say("个百分点","個百分點","ポイント") + "</p>");
-        } else out += ("<p>" + say("缺少可识别的再刷样本","缺少可識別的再刷樣本","種を特定できた再出現サンプルが不足しています") + "</p>");
+        } else out += ("<p>" + say("缺少可识别的新增样本","缺少可識別的新增樣本","種を特定できた新発見サンプルが不足しています") + "</p>");
         out += "</article>";
     }
     return out + ("</div><p class=note>" +
@@ -1908,7 +1908,7 @@ string FieldStudy(const Stats& s) {
     if (f.source != 3 && f.source != 7 && f.source < 8) return {};
     const auto& x = s.field.total;
     string out;
-    string daily;
+    string daily, starsByDay;
     if (!f.species && (f.source==3 || f.source==9) && !s.field.days.empty()) {
         for (const auto& row:s.field.days) {
             const auto& v=row.data;
@@ -1919,21 +1919,37 @@ string FieldStudy(const Stats& s) {
             single.day=row.day;
             single.period=1;
             single.page=1;
+            const auto rule=v.twoPassReports==v.reports ? say("两轮","兩輪","2周") :
+                v.twoPassReports ? say("混合","混合","混在") : say("旧版","舊版","旧版");
+            if (day->data.published) starsByDay+="<tr><td><a href=\""+Url(single,"view")+"\">"+Escape(row.day.substr(5))+"</a></td><td>"+Format(day->data.counts[4])+"</td><td>"+Format(day->data.counts[5])+"</td></tr>";
             daily+="<tr><td><a href=\""+Url(single,"view")+"\">"+Escape(row.day.substr(5))+"</a></td><td>"+
-                Format(v.reports)+"</td><td>"+Format(v.deaths)+"</td><td>"+Format(v.renewed)+"</td><td>"+
-                Format(day->data.counts[4])+"</td><td>"+Format(day->data.counts[5])+"</td></tr>";
+                Format(v.reports)+"</td><td>"+Format(v.initial)+"</td><td>"+Format(v.renewed)+"</td><td>"+
+                Format(v.reportsWithRenewed)+"</td><td>"+
+                Format(v.deaths)+"</td><td>"+rule+"</td></tr>";
         }
         if (!daily.empty()) {
-            daily="<details class=map-days open><summary>"+say("逐日看击败、再刷和星彩","每日擊敗、再刷新與星彩","日別の討伐・再出現・星彩")+
-                "</summary><div><table><thead><tr><th>"+say("日期","日期","日付")+"</th><th>"+
-                say("首扫日报","首掃日報","初回調査")+"</th><th>"+say("首扫后击败","首掃後擊敗","討伐")+"</th><th>"+
-                say("再刷","再刷新","再出現")+"</th><th>"+say("星彩","星彩","星彩")+"</th><th>"+
-                say("星彩闪光","星彩閃光","星彩閃光")+"</th></tr></thead><tbody>"+daily+"</tbody></table></div><p>"+
-                (f.source==9 ? say("星彩两列只看再刷。","星彩兩欄只計再刷新。","星彩の両列は再出現のみ。") :
-                    say("星彩两列含首轮和再刷。","星彩兩欄含首輪和再刷新。","星彩の両列は初回を含みます。"))+
-                say("均为同服每日合计，不是单人上限。点日期看当天分布。","同服每日合計，不能推斷個人上限。點日期查看分布。","サーバーの日別合計で、個人の上限ではありません。日付から分布を表示。")+
-                "</p></details>";
+            daily="<details class=map-days open><summary>"+say("每天发现了多少特殊奇波？","每天發現了多少特殊奇波？","日別の特殊キボ発見数")+
+                "</summary><p>"+say("点击日期看当天。首扫和新增按只数统计，有新增的日报按份数统计。","點日期看當天。首掃與新增按隻數統計，有新增的日報按份數統計。","日付を選ぶと当日の内訳を確認できます。")+
+                "</p><div><table><thead><tr><th>"+say("日期","日期","日付")+"</th><th>"+
+                say("日报（份）","日報（份）","日報（件）")+"</th><th>"+say("首扫（只）","首掃（隻）","初回（匹）")+"</th><th>"+
+                say("新增（只）","新增（隻）","新発見（匹）")+"</th><th>"+say("有新增（份）","有新增（份）","新発見あり（件）")+"</th><th>"+
+                say("目击击败（只）","目擊擊敗（隻）","討伐目撃（匹）")+
+                "</th><th>"+say("判定","判定","集計方式")+"</th></tr></thead><tbody>"+daily+"</tbody></table></div><p>"+
+                say("两轮指每张地图完整扫两遍，之后首次发现的计为新增，挂机也算。旧版沿用原记录，混合表示两种口径都有。未分批和捕捉补记不算新增。",
+                    "兩輪指每張地圖完整掃兩遍，之後首次發現的計為新增，掛機也算。舊版沿用原紀錄，混合代表兩種口徑都有。未分批與捕捉補記不計新增。",
+                    "各マップを2周した後の新発見には放置中も含みます。旧版は当時の判定を維持し、混在は両方を含みます。不明分と捕獲による補完分は除きます。")+
+                "</p><p>"+say("新增按各地图分别统计，全天累计。击败包含附近玩家的记录，无法确定哪次击败触发了刷新。",
+                    "擊敗後只看同份日報首次目擊擊敗後的新增，已包含在新增裡。附近玩家的擊敗也會記錄，不能據此推算刷新機率。",
+                    "討伐後は同じ日報で初めて討伐を目撃した後の新発見の内数です。周囲の討伐も含み、出現確率は推定できません。")+"</p></details>";
         }
+    }
+    if (!starsByDay.empty()) {
+        daily+="<details class=map-days><summary>"+(f.source==9 ?
+            say("每天新增的星彩与星彩闪光","每日新增的星彩與星彩閃光","日別の新発見・星彩と星彩閃光") :
+            say("全天发现的星彩与星彩闪光（含首扫）","全天發現的星彩與星彩閃光（含首掃）","終日の星彩と星彩閃光（初回含む）"))+
+            "</summary><div><table><thead><tr><th>"+say("日期","日期","日付")+"</th><th>"+
+            say("星彩","星彩","星彩")+"</th><th>"+say("星彩闪光","星彩閃光","星彩閃光")+
+            "</th></tr></thead><tbody>"+starsByDay+"</tbody></table></div></details>";
     }
     if (!s.field.byInitialStars.empty()) {
         string rows;
@@ -1942,53 +1958,51 @@ string FieldStudy(const Stats& s) {
             rows+="<tr><td>"+Format(stars)+"</td><td>"+Format(g.reports)+"</td><td>"+Format(g.defeats)+
                 "</td><td>"+Format(g.renewed)+"</td><td>"+Format(g.starRenewed)+"</td><td>"+average+"</td></tr>";
         }
-        daily+="<details class=map-days open><summary>"+say("首轮星彩越多，后来还会再刷吗？","首輪星彩越多，之後還會再刷新嗎？","初回の星彩数と再出現の関係")+
+        daily+="<details class=map-days open><summary>"+say("首轮星彩越多，后来还会新增吗？","首輪星彩越多，之後還會新增嗎？","初回の星彩数と新発見の関係")+
             "</summary><div><table><thead><tr><th>"+say("首轮星彩","首輪星彩","初回星彩")+"</th><th>"+say("日报","日報","日報")+
-            "</th><th>"+say("击败","擊敗","討伐")+"</th><th>"+say("再刷特殊","再刷新特殊","再出現")+"</th><th>"+
-            say("其中星彩","其中星彩","うち星彩")+"</th><th>"+say("首次再刷前平均击败","首次再刷新前平均擊敗","初回再出現までの平均討伐")+
+            "</th><th>"+say("击败","擊敗","討伐")+"</th><th>"+say("新增特殊","新增特殊","新発見")+"</th><th>"+
+            say("其中星彩","其中星彩","うち星彩")+"</th><th>"+say("首次新增前平均击败","首次新增前平均擊敗","初回新発見までの平均討伐")+
             "</th></tr></thead><tbody>"+rows+"</tbody></table></div><p>"+
-            say("按每份日报首轮发现的星彩只数分组，不含星彩闪光。击败与再刷是组内合计，平均只算见到再刷的日报。未分批旧记录不参与，样本不能证明每日上限。",
-                "依每份日報首輪星彩數分組，不含星彩閃光。平均只計有再刷新的日報。未分批舊紀錄除外，無法推斷每日上限。",
-                "日報ごとの初回星彩数で分類。星彩閃光と分類不明分を除き、平均は再出現ありの日報のみ。日別上限は断定できません。")+"</p></details>";
+            say("按每份日报首轮发现的星彩只数分组，不含星彩闪光。击败与新增是组内合计，平均只算见到新增的日报。未分批旧记录不参与，样本不能证明每日上限。",
+                "依每份日報首輪星彩數分組，不含星彩閃光。平均只計有新增的日報。未分批舊紀錄除外，無法推斷每日上限。",
+                "日報ごとの初回星彩数で分類。星彩閃光と分類不明分を除き、平均は新発見ありの日報のみ。日別上限は断定できません。")+"</p></details>";
     }
     if (f.source != 9) {
         auto overall = f;
         overall.species = 0;
         overall.page = 1;
-        auto jump = ObservationsLink(overall, 9, say("击败多少只会再刷？看完整分析 →","擊敗多少隻會再刷？看完整分析 →","討伐数と再出現の分析 →"), "field");
+        auto jump = ObservationsLink(overall, 9, say("查看目击击败与新增的时间对照 →","查看目擊擊敗與新增的時間對照 →","討伐数と新発見の分析 →"), "field");
         if (!x.published || !x.reports)
             return "<div class=study-jump>" + jump + "</div>";
-        const auto average = x.reportsWithRenewed
-            ? Decimal(static_cast<double>(x.deathsBeforeRenewed)/static_cast<double>(x.reportsWithRenewed),1)
-            : "—"s;
         return "<section class=\"panel study field-intro\">" +
-            PanelTitle(say("击败与再刷","擊敗與再刷新","討伐と再出現"), say("全地图 · 全物种","全地圖 · 全物種","全マップ・全種")) +
-            "<div class=study-numbers><div>"+say("首扫后击败","首掃後擊敗","初回スキャン後の討伐")+"<strong>"+Format(x.deaths)+"</strong></div><div>"+
-            say("再刷特殊奇波","再刷新特殊奇波","特殊キボの再出現")+"<strong>"+Format(x.renewed)+"</strong></div><div>"+
-            say("平均击败多少只才见首次再刷","首次再刷新前平均擊敗","初の再出現までの平均討伐数")+"<strong>"+average+"</strong></div><div>"+
-            say("有再刷的日报","有再刷新的日報","再出現あり")+Fraction(x.reportsWithRenewed,x.reports)+"</div></div><p class=note>"+
-            say("平均值只算见到再刷的日报。击败包括附近玩家击败的普通和特殊奇波，不代表必出次数。","平均只計有再刷新的日報。含附近玩家擊敗的普通和特殊奇波，不代表保底。","再出現があった日報のみで平均を計算。周囲の討伐も含み、確定条件ではありません。")+
+            PanelTitle(say("首扫与新增","首掃與新增","初回調査と新発見"),say("全地图 · 全物种","全地圖 · 全物種","全マップ・全種"))+
+            "<div class=study-numbers><div>"+say("首扫特殊奇波","首掃特殊奇波","初回の特殊キボ")+"<strong>"+Format(x.initial)+"</strong></div><div>"+
+            say("新增特殊奇波","新增特殊奇波","新発見の特殊キボ")+"<strong>"+Format(x.renewed)+"</strong></div><div>"+
+            say("参与统计的日报（份）","參與統計的日報（份）","集計日報（件）")+"<strong>"+Format(x.reports)+"</strong></div><div>"+
+            say("有新增的日报","有新增的日報","新発見あり")+Fraction(x.reportsWithRenewed,x.reports)+"</div></div><p class=note>"+
+            say("目击击败合计 ","目擊擊敗合計 ","討伐目撃合計 ")+Format(x.deaths)+
+            say(" 只，含附近玩家击败的普通和特殊奇波。新增是各地图首次看到的累计数，无法确认实际刷新次数。"," 隻，含附近玩家擊敗的普通和特殊奇波。新增按首次看見的時間統計。"," 匹。周囲の討伐を含み、新発見は初めて確認した時刻で集計します。")+
             "</p>"+daily+(x.later || s.field.recovered ? ObservationsLink(f,11,say("查看批次不明的发现记录","查看批次不明的發現紀錄","出現回が不明な記録を見る"),"view") : ""s)+jump+"</section>";
     }
     out = "<section id=field class=\"panel study field-intro\">" +
-        PanelTitle(say("野外击败与再刷","野外擊敗與再刷新","フィールドの討伐と再出現"), (say("同服全部物种 ·","同服全部物種 ·","同じサーバーの全種 ・") + " ") + Range(f));
+        PanelTitle(say("野外击败与新增","野外擊敗與新增","フィールドの討伐と新発見"), (say("同服全部物种 ·","同服全部物種 ·","同じサーバーの全種 ・") + " ") + Range(f));
     if (!x.published || !x.reports) {
         return out + Empty(say("没有足够的完整首扫记录","沒有足夠的完整首掃紀錄","初回スキャンの完了記録が不足しています"), say("单日同组1 份起展示，试试更长的时间范围","單日同組1 份起展示，試試更長的時間範圍","1 日、1 グループにつき 1 件以上の日報が必要です。期間を延ばしてみてください")) + "</section>";
     }
     out += ("<p class=note>" + say("取完成首轮扫描的","取完成首輪掃描的","初回スキャンを完了した日報") + " ") + Format(x.reports) + (" " + say("份日报，共观察","份日報，共觀察","件、総観測時間") + " ") +
         Format(x.minutes) + (" " +
-            say("分钟。只看特殊奇波的再刷，击败包括普通和特殊奇波。","分鐘。只看特殊奇波的確認再刷，死亡包含大地圖的普通和特殊奇波。","分。再出現は特殊キボの確認分、死亡はフィールドの通常・特殊キボの両方を含みます。") +
+            say("分钟。只看特殊奇波的新增，击败包括普通和特殊奇波。","分鐘。只看特殊奇波的新增，死亡包含大地圖的普通和特殊奇波。","分。新発見は特殊キボの確認分、死亡はフィールドの通常・特殊キボの両方を含みます。") +
             "</p>");
-    out += ("<div class=study-numbers><div>" + say("出现过再刷","出現過再刷","再出現を確認")) + Fraction(x.reportsWithRenewed, x.reports) +
-        ("</div><div>" + say("击败后出现再刷","目擊死亡後有再刷","死亡確認後に再出現")) + Fraction(x.reportsWithRenewedAfterDeath, x.reports) +
-        ("</div><div>" + say("首扫后击败","首掃後目擊死亡","初回スキャン後の死亡確認") + "<strong>") + Format(x.deaths) + ("</strong><small>" + say("普通和特殊合计","普通和特殊合計","通常と特殊の合計") + "</small></div><div>" +
-            say("首次再刷前平均击败","首次再刷前平均击败","初めての再出現までの平均死亡数") + "<strong>") +
+    out += ("<div class=study-numbers><div>" + say("出现过新增","出現過新增","新発見を確認")) + Fraction(x.reportsWithRenewed, x.reports) +
+        ("</div><div>" + say("首次目击击败后有新发现的日报","目擊死亡後有新增","死亡確認後に新発見")) + Fraction(x.reportsWithRenewedAfterDeath, x.reports) +
+        ("</div><div>" + say("观察期目击击败","觀察期目擊擊敗","初回スキャン後の死亡確認") + "<strong>") + Format(x.deaths) + ("</strong><small>" + say("普通和特殊合计","普通和特殊合計","通常と特殊の合計") + "</small></div><div>" +
+            say("首次新增前平均击败","首次新增前平均击败","初めての新発見までの平均死亡数") + "<strong>") +
         (x.reportsWithRenewed ? Decimal(static_cast<double>(x.deathsBeforeRenewed) /
              static_cast<double>(x.reportsWithRenewed), 1) : "—"s) +
-        ("</strong><small>" + say("仅含出现再刷的日报","僅含出現再刷的日報","再出現を確認した日報のみ") + "</small></div></div>");
-    out += ("<p class=note>" + say("共再刷","共確認再刷","再出現の確認数") + " ") + Format(x.renewed) + (" " + say("只，其中","只，其中","匹。このうち") + " ") + Format(x.renewedAfterDeath) +
+        ("</strong><small>" + say("仅含出现新增的日报","僅含出現新增的日報","新発見を確認した日報のみ") + "</small></div></div>");
+    out += ("<p class=note>" + say("共新增","共新增","新発見の確認数") + " ") + Format(x.renewed) + (" " + say("只，其中","只，其中","匹。このうち") + " ") + Format(x.renewedAfterDeath) +
         (" " +
-            say("只发生在首次击败后。未完成首扫和确认不了时间的记录不参与推算。","只發生在首次目擊死亡後。未完成首掃和確認不了時間的紀錄不參與推算。","匹は最初の死亡確認後に出現。初回スキャンが未完了の記録や時刻不明の記録は除外します。") +
+            say("只是在同份日报首次目击击败之后陆续发现的。可跨地图、跨时段，不能认定是一次击败刷出的数量。","只發生在首次目擊死亡後。未完成首掃和確認不了時間的紀錄不參與推算。","匹は最初の死亡確認後に出現。初回スキャンが未完了の記録や時刻不明の記録は除外します。") +
             "</p>");
     out += daily + RenewalCohorts(say, s.field) + "</section>";
     return out + OrderedWindows(say, s.field) + TargetComparison(s);
@@ -3393,11 +3407,11 @@ string ClockRates(const Words& say,const WatchBlock& watch) {
             "</span><b>"+(seconds<3600?"—"s:Decimal(rate,2))+"</b></li>";
     }
     if (rows.empty()) return {};
-    return "<details class=hour-rates><summary>"+say("每 100 个观察小时再刷多少只？","每 100 個觀察小時確認再刷多少隻？",
-        "観測 100 時間あたりの再出現数")+"</summary><p class=note>"+
+    return "<details class=hour-rates><summary>"+say("每 100 个观察小时新增多少只？","每 100 個觀察小時新增多少隻？",
+        "観測 100 時間あたりの新発見数")+"</summary><p class=note>"+
         say("按同份日报、同地图、同小时配对。只数 / 观察时间，右侧为每百小时只数。观察不足 1 小时不换算。",
             "按同份日報、同地圖、同小時配對。隻數 / 觀察時間，右側為每百小時隻數。觀察不足 1 小時不換算。",
-            "同じ日報・マップ・時間帯の再出現数と観測時間を照合。右端は 100 時間換算。合計 1 時間未満は算出しません。")+
+            "同じ日報・マップ・時間帯の新発見数と観測時間を照合。右端は 100 時間換算。合計 1 時間未満は算出しません。")+
         "</p><ol class=hour-table>"+rows+"</ol></details>";
 }
 
@@ -3998,7 +4012,7 @@ string Notes(const Filter& f) {
     }
     string out = R"html(<section id=about class="panel about"><h2>怎么看这些数字</h2>
 <h3>哪一天算昨天？</h3><p>按游戏服区的 04:00 切日。例如 26 日包含 26 日 04:00 到 27 日 04:00 前。每份日报只含一个档案一个游戏日的汇总。当天上传后仍可继续统计。换日后公开最新稿，之后补传的修订会替换同一份日报。重新开启或恢复联网会补交本机保留的未上传日报，因此历史数字可能增加。相同日报重试不重复计。7 天和 30 天按连续日期累计，同一玩家可以贡献多天。</p>
-<h3>发现、抓到、击败、再刷怎么算？</h3><p>例如首轮发现 7 只特殊奇波，后来再刷 2 只，发现总数就是 9 只。抓到的奇波可能已经算在发现里。击败总数包含大地图中实际看到被击败的普通和特殊奇波，不限击败者。抓到、放生、走远或标记消失都不算击败。四项不能相加。每张地图单独首扫，日报 1.7.8 起连续进图约 5 分钟并完成扫描后，新发现的特殊奇波记为再刷。同一点有换轮证据时可提前计入。旧版没记录完整扫描过程，不能还原的记录保留在发现总数里。</p>
+<h3>发现、抓到、击败、新增怎么算？</h3><p>例如首轮发现 7 只特殊奇波，后来新增 2 只，发现总数就是 9 只。抓到的奇波可能已经算在发现里。击败总数包含大地图中实际看到被击败的普通和特殊奇波，不限击败者。抓到、放生、走远或标记消失都不算击败。四项不能相加。每张地图单独首扫，日报 1.8.4 起完整扫描两轮，此后首次发现的特殊奇波计入新增。挂机也算，不要求先击败。旧版没记录完整扫描过程，不能还原的记录保留在发现总数里。</p>
 <p>新增按入仓单独计数，建立基线前已有的奇波不算。放生和消耗不回减。新版捕捉只统计有成功回执的记录，历史版本可能包含推定记录，可以在查看记录明细分别看。遇见、捕捉和击败没有逐只配对，不能换算成捕捉成功率。</p>
 <h3>孵蛋分哪几组？</h3><p>只有孵化回执和原蛋能对上，才参与各蛋种的统计。原蛋没有认出的、缺回执只能推定的分别查看。原蛋词缀表示孵化前的条件，和孵出来的闪光彩色因子分开。未读到词缀不算无词缀。游戏写明的物种保底不代表保底闪光。</p>
 <h3>比例的分母是什么？</h3><p>野外类型占比只在五类特殊奇波里计算。击败总数按普通和特殊分列。无变种捕捉单独看资质、皇冠和六维。孵蛋的分母包含本组选中的普通和特殊，每只只归入一类。闪光、异色闪光、星彩闪光相加是带闪光总数。彩色词条比例分别按带彩色因子、读到因子的只数计算，未读不当作没有。</p>
@@ -4122,7 +4136,7 @@ string FrontCard(const Filter& f, int source, const TopicTotals& data) {
     const auto name=source==3 ? say("野外发现","野外發現","フィールドで発見") :
         source==-5 ? say("已配对孵化","已配對孵化","卵判明の孵化") :
         source==12 ? say("抽卡总数","抽卡總數","ガチャ回数") :
-        source==9 ? say("再刷","確認再刷","再出現") : say("记忆拆封","記憶拆封","記憶の開封");
+        source==9 ? say("新增","新增","新発見") : say("记忆拆封","記憶拆封","記憶の開封");
     const auto url=Url(topic);
     auto title=Headline(say,source);
     string text;
@@ -4218,14 +4232,14 @@ string LeadStory(const Filter& f, std::map<int, TopicTotals>& groups) {
         }
         out += "</ul>";
     } else {
-        out += say("新出现的特殊奇波，都是再刷吗？","新出現的特殊奇波，都是再刷嗎？",
-            "後から見つけたキボは再出現？")+"</h2><p>"+
+        out += say("首扫后又发现了多少特殊奇波？","新出現的特殊奇波，都是新增嗎？",
+            "後から見つけたキボは新発見？")+"</h2><p>"+
             say("每张地图单独首扫。看清理了多少只、之后又发现多少特殊奇波，按日期对比。",
-                "分批載入、換圖後補掃都可能讓你晚些才看見一隻奇波。先分開看首批、批次不明和確認再刷，再比較清理前後的變化。",
-                "読み込みの遅れやマップの移動で、発見が遅れることがあります。初回・出現回不明と再出現を分けて、討伐前後の違いを見てみましょう。")+"</p>";
+                "分批載入、換圖後補掃都可能讓你晚些才看見一隻奇波。先分開看首批、批次不明和新增，再比較清理前後的變化。",
+                "読み込みの遅れやマップの移動で、発見が遅れることがあります。初回・出現回不明と新発見を分けて、討伐前後の違いを見てみましょう。")+"</p>";
     }
     out += "<a class=read-more href=\""+(ranked ? Url(wild,"types") : Url(TopicFilter(f,9),"field"))+"\">"+
-        (ranked ? say("查看分布","查看分佈","内訳を見る") : say("查看再刷对照","查看再刷對照","再出現を比較"))+
+        (ranked ? say("查看分布","查看分佈","内訳を見る") : say("查看新增对照","查看新增對照","新発見を比較"))+
         "　→</a></div><div class=lead-aside>";
     for (int source : {8,11,9,-2}) {
         const auto& group=groups[source];
@@ -4315,7 +4329,7 @@ string JournalAside(const Filter& f) {
     auto tag=[&](int source, string_view fragment, string text) {
         return "<a href=\""+Url(TopicFilter(f,source),fragment)+"\">"+text+"</a>";
     };
-    out+=tag(9,"field",say("清理与再刷","清理與再刷","討伐と再出現"))+
+    out+=tag(9,"field",say("清理与新增","清理與新增","討伐と新発見"))+
         tag(3,"clock",say("出现时段","出現時段","出現時間帯"))+
         tag(-2,"rainbow",say("彩色词条","彩色詞條","虹色因子"))+
         tag(-4,"grades",say("普通奇波资质","普通資質","通常の資質"))+

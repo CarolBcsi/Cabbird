@@ -119,6 +119,7 @@ struct FieldCounts {
     bool published{};
     std::int64_t reports{}, minutes{}, deaths{}, initial{}, later{}, renewed{};
     std::int64_t reportsWithRenewed{}, reportsWithRenewedAfterDeath{}, renewedAfterDeath{}, deathsBeforeRenewed{};
+    std::int64_t twoPassReports{};
 };
 
 struct FieldDay {
